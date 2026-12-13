@@ -9,16 +9,16 @@ set -o pipefail
 BUILD_START=$(date +%s)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INSTALL_DIR="${INSTALL_DIR:-$HOME/toolchains/cross-mintelf}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/cross-mint}"
 SOURCES_DIR="${SOURCES_DIR:-$SCRIPT_DIR/sources}"
 BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/obj}"
 TARGET="m68k-atari-mintelf"
 JOBS="${JOBS:-$(nproc)}"
 
-BINUTILS_VER="2.42";      BINUTILS_PATCH="mintelf-20240218"
-GCC_VER="13.2.0";         GCC_PATCH="mintelf-20240130"
-MINTLIB_VER="Git-20240114"
-FDLIBM_VER="Git-20230207"
+BINUTILS_VER="2.44";      BINUTILS_PATCH="mint-20250415"
+GCC_VER="14.3.0";         GCC_PATCH="mint-20250702"
+MINTLIB_SRC_DIR="mintlib-master"
+FDLIBM_SRC_DIR="fdlibm-master"
 GDB_SRC_DIR="m68k-atari-mint-binutils-gdb-gdb-14-mintelf"
 LIBCMINI_SRC_DIR="libcmini-master"
 GEMLIB_SRC_DIR="gemlib-master"
@@ -29,30 +29,48 @@ log() { echo -e "\n\033[1;32m>>> $*\033[0m\n"; }
 die() { echo -e "\033[1;31mERROR: $*\033[0m" >&2; exit 1; }
 elapsed() { local s=$(( $(date +%s) - BUILD_START )); printf "%02d:%02d" $((s/60)) $((s%60)); }
 
+_all_sources_present() {
+    for f in \
+        "binutils-$BINUTILS_VER.tar.xz" \
+        "binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch" \
+        "gcc-$GCC_VER.tar.xz" \
+        "gcc-$GCC_VER-$GCC_PATCH.patch" \
+        "mintlib-master.tar.gz" \
+        "fdlibm-master.tar.gz" \
+        "libcmini-master.tar.gz" \
+        "gemlib-master.tar.gz" \
+        "gdb-14-mintelf.tar.gz"; do
+        [ -f "$SOURCES_DIR/$f" ] || return 1
+    done
+    return 0
+}
+
 download_sources() {
+    if _all_sources_present; then
+        log "STEP 0: all sources present, skipping download"
+        return 0
+    fi
+
     log "STEP 0: downloading sources"
     mkdir -p "$SOURCES_DIR"
 
-    local VR="http://vincent.riviere.free.fr/soft/m68k-atari-mintelf/archives"
+    local THO="https://raw.githubusercontent.com/th-otto/crossmint/master/patches"
     local GNU="https://ftp.gnu.org/gnu"
     local GH="https://github.com"
 
     dl() {
         local file="$SOURCES_DIR/$1"
-        if [ -f "$file" ]; then
-            echo "exists: $1"
-        else
-            echo "downloading: $1"
-            curl -L --fail -o "$file" "$2"
-        fi
+        [ -f "$file" ] && { echo "exists: $1"; return; }
+        echo "downloading: $1"
+        curl -L --fail -o "$file" "$2"
     }
 
-    dl "binutils-$BINUTILS_VER.tar.xz"                   "$GNU/binutils/binutils-$BINUTILS_VER.tar.xz"
-    dl "binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch.xz" "$VR/binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch.xz"
-    dl "gcc-$GCC_VER.tar.xz"                             "$GNU/gcc/gcc-$GCC_VER/gcc-$GCC_VER.tar.xz"
-    dl "gcc-$GCC_VER-$GCC_PATCH.patch.xz"                "$VR/gcc-$GCC_VER-$GCC_PATCH.patch.xz"
-    dl "mintlib-$MINTLIB_VER.tar.xz"                     "$VR/mintlib-$MINTLIB_VER.tar.xz"
-    dl "fdlibm-$FDLIBM_VER.tar.xz"                      "$VR/fdlibm-$FDLIBM_VER.tar.xz"
+    dl "binutils-$BINUTILS_VER.tar.xz"                  "$GNU/binutils/binutils-$BINUTILS_VER.tar.xz"
+    dl "binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch"   "$THO/binutils/binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch"
+    dl "gcc-$GCC_VER.tar.xz"                            "$GNU/gcc/gcc-$GCC_VER/gcc-$GCC_VER.tar.xz"
+    dl "gcc-$GCC_VER-$GCC_PATCH.patch"                  "$THO/gcc/gcc-$GCC_VER-$GCC_PATCH.patch"
+    dl "mintlib-master.tar.gz"   "$GH/freemint/mintlib/archive/refs/heads/master.tar.gz"
+    dl "fdlibm-master.tar.gz"    "$GH/freemint/fdlibm/archive/refs/heads/master.tar.gz"
     dl "libcmini-master.tar.gz"  "$GH/freemint/libcmini/archive/refs/heads/master.tar.gz"
     dl "gemlib-master.tar.gz"    "$GH/freemint/gemlib/archive/refs/heads/master.tar.gz"
     dl "gdb-14-mintelf.tar.gz"   "$GH/vinriviere/m68k-atari-mint-binutils-gdb/archive/refs/heads/gdb-14-mintelf.tar.gz"
@@ -82,7 +100,7 @@ _gcc_prepare() {
     [ -d "$patch" ] || {
         cp -a "$src" "$patch"
         cd "$patch"
-        xzcat "$SOURCES_DIR/gcc-$GCC_VER-$GCC_PATCH.patch.xz" | patch -p1
+        patch -p1 < "$SOURCES_DIR/gcc-$GCC_VER-$GCC_PATCH.patch"
         cd ..
     }
 
@@ -102,22 +120,28 @@ build_binutils() {
     [ -d "$patch" ] || {
         cp -a "$src" "$patch"
         cd "$patch"
-        xzcat "$SOURCES_DIR/binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch.xz" | patch -p1
+        patch -p1 < "$SOURCES_DIR/binutils-$BINUTILS_VER-$BINUTILS_PATCH.patch"
         cd ..
     }
 
     mkdir -p "$bld" && cd "$bld"
+    # libcwrap.h (from tho-otto patch) redirects stat/stat64 to GLIBC_DONT_USE_THIS_VERSION_2.33
+    # which is a link-time trap not present in libc.so.6 on glibc>=2.33.
+    # __LIBC_CUSTOM_BINDINGS_H__ disables libcwrap.h entirely.
+    export CPPFLAGS="-D__LIBC_CUSTOM_BINDINGS_H__"
     ../$patch/configure \
         --target=$TARGET \
         --prefix="$INSTALL_DIR" \
+        --enable-targets=m68k-atari-mint \
         --disable-nls \
         --disable-libctf \
         --with-system-zlib \
-        CFLAGS="-O2" \
-        CXXFLAGS="-O2"
+        CFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
+        CXXFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__"
 
     make -j$JOBS
     make install
+    unset CPPFLAGS
     log "binutils installed"
 }
 
@@ -131,6 +155,7 @@ build_gcc_frontend() {
     _gcc_prepare
     mkdir -p "$bld" && cd "$bld"
 
+    export CPPFLAGS="-D__LIBC_CUSTOM_BINDINGS_H__"
     [ -f Makefile ] || \
     ../$patch/configure \
         --target=$TARGET \
@@ -142,24 +167,25 @@ build_gcc_frontend() {
         --disable-libcc1 \
         --disable-sjlj-exceptions \
         --disable-fixincludes \
-        CFLAGS="-O2" \
-        CXXFLAGS="-O2" \
+        CFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
+        CXXFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
         CFLAGS_FOR_TARGET="-O2 -fomit-frame-pointer" \
         CXXFLAGS_FOR_TARGET="-O2 -fomit-frame-pointer"
 
     make -j$JOBS all-gcc
     make install-gcc
+    unset CPPFLAGS
     log "GCC frontend installed"
 }
 
 build_mintlib() {
-    log "STEP 3/9: MiNTLib $MINTLIB_VER"
+    log "STEP 3/9: MiNTLib (master)"
 
-    local src="mintlib-$MINTLIB_VER"
+    local src="$MINTLIB_SRC_DIR"
     local sysroot="$INSTALL_DIR/$TARGET/sys-root"
 
     mkdir -p "$BUILD_DIR" && cd "$BUILD_DIR"
-    [ -d "$src" ] || tar -xJf "$SOURCES_DIR/mintlib-$MINTLIB_VER.tar.xz"
+    [ -d "$src" ] || tar -xzf "$SOURCES_DIR/mintlib-master.tar.gz"
     cd "$src"
 
     # tz/ and sunrpc/ build Atari target programs that link with -lgcc (not yet built)
@@ -193,14 +219,14 @@ build_gcc_libgcc() {
 }
 
 build_fdlibm() {
-    log "STEP 5/9: FDLIBM $FDLIBM_VER"
+    log "STEP 5/9: FDLIBM (master)"
 
-    local src="fdlibm-$FDLIBM_VER"
+    local src="$FDLIBM_SRC_DIR"
     local bld="$BUILD_DIR/$src.obj"
     local sysroot="$INSTALL_DIR/$TARGET/sys-root"
 
     cd "$BUILD_DIR"
-    [ -d "$src" ] || tar -xJf "$SOURCES_DIR/fdlibm-$FDLIBM_VER.tar.xz"
+    [ -d "$src" ] || tar -xzf "$SOURCES_DIR/fdlibm-master.tar.gz"
     mkdir -p "$bld" && cd "$bld"
 
     ../$src/configure \

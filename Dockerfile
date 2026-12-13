@@ -1,54 +1,60 @@
 FROM debian:bookworm-slim AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
+# Dependencies for MiNTLib, libcmini and GDB builds.
+# libmpc-dev / libzstd-dev are NOT needed — binutils and GCC come as pre-built tho-otto packages.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential bison flex texinfo \
-    libmpc-dev libmpfr-dev libgmp-dev \
-    libzstd-dev zlib1g-dev \
+    libgmp-dev libmpfr-dev \
     xz-utils curl ca-certificates \
+    git cmake \
+    libsdl2-dev libpng-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY /scripts/build-toolchain.sh /build/
+COPY scripts/build-tho-otto.sh /build/
 
-ENV INSTALL_DIR=/opt/cross-mintelf \
+ENV INSTALL_DIR=/opt/cross-mint \
     SOURCES_DIR=/build/sources \
     BUILD_DIR=/build/obj \
     JOBS=4
 
-RUN chmod +x /build/build-toolchain.sh && /build/build-toolchain.sh all
-
-# Remove unused tools before copying to final stage
-RUN GCC_LIB=/opt/cross-mintelf/libexec/gcc/m68k-atari-mintelf/13.2.0 && \
-    rm -f  /opt/cross-mintelf/bin/m68k-atari-mintelf-lto-dump \
-           /opt/cross-mintelf/bin/m68k-atari-mintelf-gprof \
-           /opt/cross-mintelf/bin/m68k-atari-mintelf-gcov \
-           /opt/cross-mintelf/bin/m68k-atari-mintelf-gcov-tool \
-           /opt/cross-mintelf/bin/m68k-atari-mintelf-gcov-dump \
-           $GCC_LIB/lto1 \
-           $GCC_LIB/lto-wrapper && \
-    rm -rf $GCC_LIB/plugin \
-           $GCC_LIB/install-tools \
-           /opt/cross-mintelf/share/info \
-           /opt/cross-mintelf/share/man && \
-    find /opt/cross-mintelf -name "*.la" -delete && \
-    find /opt/cross-mintelf/bin -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
-    find /opt/cross-mintelf/libexec -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
-    find /opt/cross-mintelf -name "*.so*" -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
-    find /opt/cross-mintelf -name "*.a" | xargs strip --strip-debug 2>/dev/null || true
+RUN chmod +x /build/build-tho-otto.sh && /build/build-tho-otto.sh all
+RUN find /opt/cross-mint/bin      -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
+    find /opt/cross-mint/lib64    -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
+    find /opt/cross-mint/libcmini -type f -name "*.a" | xargs strip --strip-debug 2>/dev/null || true && \
+    find /opt/cross-mint/m68k-atari-mintelf/sys-root/usr/lib -type f -name "*.a" \
+         ! -name "libgem*" ! -name "libmt_gem*" | xargs strip --strip-debug 2>/dev/null || true && \
+    rm -rf /opt/cross-mint/share/info \
+           /opt/cross-mint/share/man
 
 FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
-# GCC runtime libs + SDL2/X11 for custom Hatari binary (replaces heavy hatari package)
+# Runtime libraries required by the tho-otto pre-built GCC/binutils.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    make \
+    make git \
+    openssh-client \
+    ca-certificates \
     libmpc3 libmpfr6 libgmp10 \
     libzstd1 zlib1g \
-    libsdl2-2.0-0 libpng16-16 libudev1 libx11-6 libreadline8 \
+    libsdl2-2.0-0 libpng16-16 libudev1 libx11-6 \
+    # Native host compiler for x86 tools and tests (mkcart, Musashi harness).
+    gcc libc6-dev \
+    dosfstools mtools python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /opt/cross-mintelf /opt/cross-mintelf
-COPY /hatari/* /opt/hatari/
-ENV PATH="/opt/cross-mintelf/bin:$PATH"
+COPY --from=builder /opt/cross-mint /opt/cross-mint
+COPY --from=builder /opt/hatari /opt/hatari
+COPY --from=builder /build/obj/gemlib-master /opt/gemlib-src
+
+# Local support files (TOS image, config, …)
+COPY hatari/* /opt/hatari/
+RUN chmod +x /opt/hatari/hatari
+# m68k-atari-mintelf/bin holds unprefixed gcc/as/ld that would shadow the native host
+# gcc; every tool there also exists prefixed in /opt/cross-mint/bin.
+ENV PATH="/opt/cross-mint/bin:$PATH"
+ENV ATARIST_TOOLS="/opt/cross-mint/bin;/opt/cross-mint/m68k-atari-mintelf/bin"
+RUN useradd -m -u 1000 -s /bin/bash developer
+USER developer
 
 WORKDIR /workspace

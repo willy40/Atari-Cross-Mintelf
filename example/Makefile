@@ -2,8 +2,8 @@ SRC_DIR  = .
 DIST_DIR = dist
 TARGET   = $(DIST_DIR)/MAIN.TOS
 
-CC          = /opt/cross-mintelf/bin/m68k-atari-mintelf-gcc
-LIBCMINI    = /opt/cross-mintelf/libcmini
+CC          = /opt/cross-mint/bin/m68k-atari-mintelf-gcc
+LIBCMINI    = /opt/cross-mint/libcmini
 
 ifneq ($(filter release,$(MAKECMDGOALS)),)
     # --- RELEASE

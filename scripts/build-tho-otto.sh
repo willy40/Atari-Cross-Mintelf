@@ -1,0 +1,304 @@
+#!/bin/bash -x
+set -euo pipefail
+
+BUILD_START=$(date +%s)
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_DIR="${INSTALL_DIR:-/opt/cross-mint}"
+SOURCES_DIR="${SOURCES_DIR:-${SCRIPT_DIR}/sources}"
+BUILD_DIR="${BUILD_DIR:-${SCRIPT_DIR}/obj}"
+TARGET="m68k-atari-mintelf"
+
+THO_PREFIX="/usr"
+
+THO_SYSROOT="${INSTALL_DIR}/${TARGET}/sys-root"
+
+#tho-otto.de package versions
+BINUTILS_PKG="binutils-2.45-mintelf-20250812-bin-linux64.tar.xz"
+GCC_PKG="gcc-15.2.0-mintelf-20250810-bin-linux64.tar.xz"
+
+# GDB source: th-otto fork, branch binutils-2_45-mint
+GDB_BRANCH="binutils-2_45-mint"
+GDB_SRC_ARCHIVE="th-otto-binutils-${GDB_BRANCH}.tar.gz"
+GDB_SRC_DIR="binutils-${GDB_BRANCH}"
+
+MINTLIB_ARCHIVE="mintlib-master.tar.gz"
+MINTLIB_SRC_DIR="mintlib-master"
+
+GEMLIB_ARCHIVE="gemlib-master.tar.gz"
+GEMLIB_SRC_DIR="gemlib-master"
+
+LIBCMINI_ARCHIVE="libcmini-master.tar.gz"
+LIBCMINI_SRC_DIR="libcmini-master"
+
+THO_BASE="https://tho-otto.de/download/mint"
+GH_BASE="https://github.com/th-otto/binutils/archive/refs/heads"
+FREEMINT_GH="https://github.com/freemint"
+HATARI_GH="https://github.com/dgis/hatari.git"
+
+export PATH="${INSTALL_DIR}/bin:${PATH}"
+
+log()  { echo -e "\n\033[1;32m>>> $*\033[0m\n"; }
+die()  { echo -e "\033[1;31mERROR: $*\033[0m" >&2; exit 1; }
+elapsed() { local s=$(( $(date +%s) - BUILD_START )); printf "%02d:%02d" $((s/60)) $((s%60)); }
+
+dl() {
+    local dest="${SOURCES_DIR}/$1" url="$2"
+    if [ -f "$dest" ]; then
+        echo "exists: $1"
+        return
+    fi
+    echo "downloading: $1"
+    curl -L --fail --progress-bar -o "$dest" "$url"
+}
+
+check_deps() {
+    log "Checking build dependencies..."
+    local missing=()
+    for cmd in curl tar xz gcc g++ make bison flex makeinfo; do
+        command -v "$cmd" &>/dev/null || missing+=("$cmd")
+    done
+    for lib in libgmp-dev libmpfr-dev; do
+        dpkg -s "$lib" &>/dev/null 2>&1 || missing+=("$lib")
+    done
+    [ ${#missing[@]} -eq 0 ] || die "Missing dependencies: ${missing[*]}"
+    echo "OK"
+}
+
+download_sources() {
+    log "STEP 1/7: downloading sources"
+    mkdir -p "${SOURCES_DIR}"
+
+    dl "${BINUTILS_PKG}"     "${THO_BASE}/${BINUTILS_PKG}"
+    dl "${GCC_PKG}"          "${THO_BASE}/${GCC_PKG}"
+    dl "${GDB_SRC_ARCHIVE}"  "${GH_BASE}/${GDB_BRANCH}.tar.gz"
+    dl "${MINTLIB_ARCHIVE}"  "${FREEMINT_GH}/mintlib/archive/refs/heads/master.tar.gz"
+    dl "${GEMLIB_ARCHIVE}"   "${FREEMINT_GH}/gemlib/archive/refs/heads/master.tar.gz"
+    dl "${LIBCMINI_ARCHIVE}" "${FREEMINT_GH}/libcmini/archive/refs/heads/master.tar.gz"
+    git clone "${HATARI_GH}" "${SOURCES_DIR}/hatari"
+
+    log "Sources ready in ${SOURCES_DIR}"
+}
+
+build_hatari() {
+    log "STEP 3/7: Build Hatari"
+    mkdir -p "${SOURCES_DIR}/hatari/Release"
+    cd "${SOURCES_DIR}/hatari/Release"
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Capstone=TRUE ..
+    cmake --build . -j$(getconf _NPROCESSORS_ONLN)
+    strip "${SOURCES_DIR}/hatari/Release/src/hatari"
+    mkdir -p /opt/hatari
+    cp "${SOURCES_DIR}/hatari/Release/src/hatari" /opt/hatari/hatari
+    log "Hatari installed in /opt/hatari/hatari"
+}
+
+install_toolchain() {
+    log "STEP 2/7: extracting pre-built binutils + GCC to ${THO_PREFIX}"
+
+    tar -xJf "${SOURCES_DIR}/${BINUTILS_PKG}" -C /
+    tar -xJf "${SOURCES_DIR}/${GCC_PKG}"      -C /
+
+    # Copy cross-tool binaries to INSTALL_DIR/bin/ (skip tools not needed in production)
+    mkdir -p "${INSTALL_DIR}/bin"
+    for f in "${THO_PREFIX}/bin/${TARGET}-"*; do
+        name=$(basename "$f")
+        case "$name" in
+            *-lto-dump|*-gprof|*-gcov|*-gcov-tool|*-gcov-dump) continue ;;
+        esac
+        cp "$f" "${INSTALL_DIR}/bin/$name"
+    done
+
+    mkdir -p "${INSTALL_DIR}/lib64"
+    cp -a "${THO_PREFIX}/lib64/gcc" "${INSTALL_DIR}/lib64/gcc"
+    cp -a "${THO_PREFIX}/${TARGET}"  "${INSTALL_DIR}/${TARGET}"
+
+    log "binutils + GCC ready"
+    log "  binaries:  ${INSTALL_DIR}/bin/"
+    log "  helpers:   ${INSTALL_DIR}/lib64/gcc/${TARGET}/15/"
+    log "  tooldir:   ${INSTALL_DIR}/${TARGET}/bin/"
+    log "  sysroot:   ${THO_SYSROOT}"
+}
+
+build_mintlib() {
+    log "STEP 4/7: building MiNTLib (headers + libs)"
+
+    local src="${BUILD_DIR}/${MINTLIB_SRC_DIR}"
+
+    mkdir -p "${BUILD_DIR}"
+    if [ ! -d "${src}" ]; then
+        tar -xzf "${SOURCES_DIR}/${MINTLIB_ARCHIVE}" -C "${BUILD_DIR}"
+        local extracted
+        extracted=$(find "${BUILD_DIR}" -maxdepth 1 -mindepth 1 -type d -name "mintlib-*" | head -1)
+        [ "$(basename "${extracted}")" = "${MINTLIB_SRC_DIR}" ] || \
+            mv "${extracted}" "${src}"
+    fi
+
+    cd "${src}"
+
+    # tz/ and sunrpc/ generate Atari-target data files via cross-linker — not needed here.
+    sed -i 's/\btz\b//g; s/\bsunrpc\b//g' Makefile
+
+    make -j$(nproc) SHELL=/bin/bash \
+        CROSS_TOOL="${TARGET}" \
+        prefix="${THO_SYSROOT}/usr" \
+        includedir="${THO_SYSROOT}/usr/include" \
+        libdir="${THO_SYSROOT}/usr/lib"
+
+    make install SHELL=/bin/bash \
+        CROSS_TOOL="${TARGET}" \
+        prefix="${THO_SYSROOT}/usr" \
+        includedir="${THO_SYSROOT}/usr/include" \
+        libdir="${THO_SYSROOT}/usr/lib"
+
+    log "MiNTLib installed in ${THO_SYSROOT}/usr"
+}
+
+build_gemlib() {
+    log "STEP 5/7: building GEMlib"
+
+    local src="${BUILD_DIR}/${GEMLIB_SRC_DIR}"
+
+    mkdir -p "${BUILD_DIR}"
+    if [ ! -d "${src}" ]; then
+        tar -xzf "${SOURCES_DIR}/${GEMLIB_ARCHIVE}" -C "${BUILD_DIR}"
+        local extracted
+        extracted=$(find "${BUILD_DIR}" -maxdepth 1 -mindepth 1 -type d -name "gemlib-*" | head -1)
+        [ "$(basename "${extracted}")" = "${GEMLIB_SRC_DIR}" ] || \
+            mv "${extracted}" "${src}"
+    fi
+
+    cd "${src}"
+    make -j$(nproc) CROSSPREFIX="${TARGET}-" \
+        CFLAGS="-g -O0 -fdebug-prefix-map=${src}=/opt/gemlib-src"
+    make install CROSSPREFIX="${TARGET}-" PREFIX="${THO_SYSROOT}/usr"
+
+    log "GEMlib installed in ${THO_SYSROOT}/usr"
+}
+
+build_libcmini() {
+    log "STEP 6/7: building libcmini"
+
+    local src="${BUILD_DIR}/${LIBCMINI_SRC_DIR}"
+    local dest="${INSTALL_DIR}/libcmini"
+
+    mkdir -p "${BUILD_DIR}"
+    if [ ! -d "${src}" ]; then
+        tar -xzf "${SOURCES_DIR}/${LIBCMINI_ARCHIVE}" -C "${BUILD_DIR}"
+        local extracted
+        extracted=$(find "${BUILD_DIR}" -maxdepth 1 -mindepth 1 -type d -name "libcmini-*" | head -1)
+        [ "$(basename "${extracted}")" = "${LIBCMINI_SRC_DIR}" ] || \
+            mv "${extracted}" "${src}"
+    fi
+
+    cd "${src}"
+
+    # Skip the 'tests' target — it links Atari executables before libcmini is installed.
+    make -j$(nproc) CROSSPREFIX="${TARGET}-" dirs libs startups
+
+    mkdir -p "${dest}/include" "${dest}/lib"
+    make CROSSPREFIX="${TARGET}-" \
+        PREFIX="${dest}" \
+        PREFIX_FOR_INCLUDE="${dest}/include" \
+        PREFIX_FOR_LIB="${dest}/lib" \
+        PREFIX_FOR_STARTUP="${dest}/lib" \
+        install-include install-libs install-startup
+
+    log "libcmini installed in ${dest}"
+}
+
+build_gdb() {
+    log "STEP 7/7: building GDB ${GDB_BRANCH} from source"
+
+    mkdir -p "${BUILD_DIR}"
+
+    local src_parent="${BUILD_DIR}/gdb-src"
+    if [ ! -d "${src_parent}/${GDB_SRC_DIR}" ]; then
+        mkdir -p "${src_parent}"
+        tar -xzf "${SOURCES_DIR}/${GDB_SRC_ARCHIVE}" -C "${src_parent}"
+        local extracted
+        extracted=$(find "${src_parent}" -maxdepth 1 -mindepth 1 -type d | head -1)
+        [ "$(basename "${extracted}")" = "${GDB_SRC_DIR}" ] || \
+            mv "${extracted}" "${src_parent}/${GDB_SRC_DIR}"
+    fi
+
+    local bld="${BUILD_DIR}/gdb-build"
+    mkdir -p "${bld}"
+    cd "${bld}"
+
+    [ -f Makefile ] || \
+    "${src_parent}/${GDB_SRC_DIR}/configure" \
+        --host=x86_64-pc-linux-gnu \
+        --target="${TARGET}" \
+        --enable-targets="x86_64-pc-linux-gnu,m68k-atari-mint" \
+        --prefix="${INSTALL_DIR}" \
+        --with-sysroot="${THO_SYSROOT}" \
+        --with-gdb-datadir="${INSTALL_DIR}/share/gdb" \
+        --without-expat \
+        --without-libunwind-ia64 \
+        --without-lzma \
+        --without-babeltrace \
+        --without-intel-pt \
+        --without-xxhash \
+        --without-python \
+        --without-python-libdir \
+        --without-debuginfod \
+        --without-curses \
+        --without-guile \
+        --without-amd-dbgapi \
+        --disable-source-highlight \
+        --disable-threading \
+        --disable-tui \
+        --disable-binutils \
+        --disable-gas \
+        --disable-gold \
+        --disable-ld \
+        --disable-sim \
+        --disable-gprof \
+        --disable-werror \
+        --without-system-readline \
+        CFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
+        CXXFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
+        LDFLAGS="-s"
+
+    make -j$(nproc) all-gdb
+    make install-gdb
+
+    [ -f gdb/gdb-add-index ] && \
+        install -m 755 gdb/gdb-add-index \
+            "${INSTALL_DIR}/bin/${TARGET}-gdb-add-index"
+
+    log "GDB installed in ${INSTALL_DIR}/bin/${TARGET}-gdb"
+}
+
+clean_obj() {
+    log "Removing build objects in ${BUILD_DIR}"
+    rm -rf "${BUILD_DIR}"
+    log "Done"
+}
+
+STEP="${1:-all}"
+
+case "${STEP}" in
+    all)
+        check_deps
+        download_sources
+        install_toolchain
+        build_hatari
+        build_mintlib
+        build_gemlib
+        build_libcmini
+        build_gdb
+        log "Toolchain ready in ${INSTALL_DIR}  [total time: $(elapsed)]"
+        ;;
+    download)           download_sources ;;
+    install-toolchain)  check_deps; download_sources; install_toolchain ;;
+    mintlib)            check_deps; download_sources; build_mintlib ;;
+    hatari)             check_deps; download_sources; build_hatari ;;
+    gemlib)             check_deps; download_sources; build_gemlib ;;
+    libcmini)           check_deps; download_sources; build_libcmini ;;
+    gdb)                check_deps; download_sources; build_gdb ;;
+    clean-obj)          clean_obj ;;
+    *)
+        die "Unknown step: ${STEP}. Use: all | download | install-toolchain | mintlib | gemlib | libcmini | gdb | clean-obj"
+        ;;
+esac

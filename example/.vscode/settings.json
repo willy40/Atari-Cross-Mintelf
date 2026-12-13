@@ -1,8 +1,5 @@
 {
-    "terminal.integrated.env.linux": {
-        "PATH": "/opt/cross-mintelf/bin:${env:PATH}"
-    },
-    "makefile.launchConfigurations": [
+"makefile.launchConfigurations": [
         {
             "cwd": "${workspaceFolder}",
             "binaryPath": "${workspaceFolder}/dist/MAIN.TOS",
@@ -11,5 +8,12 @@
     ],
     "[m68k]": {
         "editor.rulers": []
-    }
+    },
+    "atariSTDev.activate": true,
+    "C_Cpp.intelliSenseEngine": "default",
+    "atariSTDev.path": "/home/developer/.vscode-server/extensions/dgis.atari-st-dev-0.1.2/sdk/linux",
+    "terminal.integrated.env.linux": {
+        "PATH": "/home/developer/.vscode-server/extensions/dgis.atari-st-dev-0.1.2/sdk/linux/bin:/home/developer/.vscode-server/extensions/dgis.atari-st-dev-0.1.2/sdk/linux/opt/cross-mint/bin:/home/developer/.vscode-server/extensions/dgis.atari-st-dev-0.1.2/sdk/linux/opt/cross-mint/m68k-atari-mintelf/bin:${env:PATH}",
+        "ATARIST_TOOLS": "/home/developer/.vscode-server/extensions/dgis.atari-st-dev-0.1.2/sdk/linux"
+    },
 }

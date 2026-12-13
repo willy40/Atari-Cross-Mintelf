@@ -3,9 +3,7 @@
     // for the documentation about the extensions.json format
     "recommendations": [
         "ms-vscode.cpptools",
-        "ms-vscode.hexeditor",
+        "ms-vscode.cpp-devtools",
         "ms-vscode-remote.remote-containers",
-        // "gigabates.68kcounter",
-        // "gigabates.m68k-lsp"
     ]
 }
