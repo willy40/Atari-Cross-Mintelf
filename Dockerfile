@@ -26,12 +26,13 @@ ARG GCC16=1
 ENV GCC16=${GCC16}
 
 RUN chmod +x /build/build-tho-otto.sh && /build/build-tho-otto.sh all
+# m68k archives need the cross strip: host strip cannot read them and exits 0 anyway.
 RUN find /opt/cross-mint/bin      -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
     find /opt/cross-mint/lib64    -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
     find /opt/cross-mint/lib/gcc  -type f -name "*.a" | xargs /opt/cross-mint/bin/m68k-atari-mintelf-strip --strip-debug 2>/dev/null || true && \
-    find /opt/cross-mint/libcmini -type f -name "*.a" | xargs strip --strip-debug 2>/dev/null || true && \
+    find /opt/cross-mint/libcmini -type f -name "*.a" | xargs /opt/cross-mint/bin/m68k-atari-mintelf-strip --strip-debug 2>/dev/null || true && \
     find /opt/cross-mint/m68k-atari-mintelf/sys-root/usr/lib -type f -name "*.a" \
-         ! -name "libgem*" ! -name "libmt_gem*" | xargs strip --strip-debug 2>/dev/null || true && \
+         ! -name "libgem*" ! -name "libmt_gem*" | xargs /opt/cross-mint/bin/m68k-atari-mintelf-strip --strip-debug 2>/dev/null || true && \
     rm -rf /opt/cross-mint/share/info \
            /opt/cross-mint/share/man
 
