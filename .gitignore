@@ -1,0 +1,3 @@
+# GCC sources: over the 100 MB GitHub file limit, downloaded by build-tho-otto.sh
+scripts/sources/gcc-*.tar.xz
+!scripts/sources/gcc-15.2.0-mintelf-20250810-bin-linux64.tar.xz

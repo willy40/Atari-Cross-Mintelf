@@ -1,0 +1,4 @@
+# Scripts run in Linux containers; vendored sources are checked by SHA256SUMS: no CRLF.
+*.sh text eol=lf
+Dockerfile text eol=lf
+scripts/sources/** -text

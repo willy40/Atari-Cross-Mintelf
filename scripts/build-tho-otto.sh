@@ -31,6 +31,16 @@ GEMLIB_SRC_DIR="gemlib-master"
 LIBCMINI_ARCHIVE="libcmini-master.tar.gz"
 LIBCMINI_SRC_DIR="libcmini-master"
 
+# GCC 16 (C only) built from GNU sources with Otto's 15.2 mintelf patch, replacing the
+# pre-built GCC 15 driver in INSTALL_DIR. GCC16=0 keeps the pre-built GCC 15.2.
+GCC16="${GCC16:-1}"
+GCC16_VER="16.2.0"
+GCC16_ARCHIVE="gcc-${GCC16_VER}.tar.xz"
+GCC16_URL="https://ftp.gnu.org/gnu/gcc/gcc-${GCC16_VER}/${GCC16_ARCHIVE}"
+# Otto's patch, vendored; also at willy40/crossmint 53ff5e25af1cd679bb60d46ab4e808d559ae5af2.
+GCC16_MINT_PATCH="gcc-15.2.0-mint-20250810.patch"
+GCC16_MINT_PATCH_URL="https://raw.githubusercontent.com/willy40/crossmint/53ff5e25af1cd679bb60d46ab4e808d559ae5af2/patches/gcc/${GCC16_MINT_PATCH}"
+
 THO_BASE="https://tho-otto.de/download/mint"
 GH_BASE="https://github.com/th-otto/binutils/archive/refs/heads"
 FREEMINT_GH="https://github.com/freemint"
@@ -58,7 +68,7 @@ check_deps() {
     for cmd in curl tar xz gcc g++ make bison flex makeinfo; do
         command -v "$cmd" &>/dev/null || missing+=("$cmd")
     done
-    for lib in libgmp-dev libmpfr-dev; do
+    for lib in libgmp-dev libmpfr-dev $([ "${GCC16}" = 1 ] && echo libmpc-dev libzstd-dev); do
         dpkg -s "$lib" &>/dev/null 2>&1 || missing+=("$lib")
     done
     [ ${#missing[@]} -eq 0 ] || die "Missing dependencies: ${missing[*]}"
@@ -75,7 +85,15 @@ download_sources() {
     dl "${MINTLIB_ARCHIVE}"  "${FREEMINT_GH}/mintlib/archive/refs/heads/master.tar.gz"
     dl "${GEMLIB_ARCHIVE}"   "${FREEMINT_GH}/gemlib/archive/refs/heads/master.tar.gz"
     dl "${LIBCMINI_ARCHIVE}" "${FREEMINT_GH}/libcmini/archive/refs/heads/master.tar.gz"
-    git clone "${HATARI_GH}" "${SOURCES_DIR}/hatari"
+    [ -d "${SOURCES_DIR}/hatari/.git" ] || git clone "${HATARI_GH}" "${SOURCES_DIR}/hatari"
+    # GCC sources are over GitHub's 100 MB file limit: downloaded, checked by SHA256SUMS.
+    dl "${GCC16_ARCHIVE}"    "${GCC16_URL}"
+    dl "${GCC16_MINT_PATCH}" "${GCC16_MINT_PATCH_URL}"
+
+    # Vendored archives must match SHA256SUMS (a truncated download is skipped by dl()).
+    if [ -f "${SOURCES_DIR}/SHA256SUMS" ]; then
+        (cd "${SOURCES_DIR}" && sha256sum -c SHA256SUMS) || die "Checksum mismatch in ${SOURCES_DIR}"
+    fi
 
     log "Sources ready in ${SOURCES_DIR}"
 }
@@ -151,6 +169,61 @@ build_mintlib() {
         libdir="${THO_SYSROOT}/usr/lib"
 
     log "MiNTLib installed in ${THO_SYSROOT}/usr"
+}
+
+build_gcc16() {
+    log "STEP 4b/7: building GCC ${GCC16_VER} (C) with Otto's mintelf patch"
+
+    local src="${BUILD_DIR}/gcc-${GCC16_VER}"
+    local bld="${BUILD_DIR}/gcc16-build"
+    mkdir -p "${BUILD_DIR}"
+
+    if [ ! -d "${src}" ]; then
+        tar -xJf "${SOURCES_DIR}/${GCC16_ARCHIVE}" -C "${BUILD_DIR}"
+
+        # Sections that conflict on GCC 16 are dropped whole, so nothing is left half-applied:
+        # MinGW host glue (gcc/Makefile.in), Ada, Modula-2, Fortran, libstdc++ (not built),
+        # poly-int.h (struct->class only) and diagnostic-color.cc (moved in GCC 16).
+        awk '
+          /^diff --git / {
+            skip = ($0 ~ / b\/(gcc\/Makefile\.in|gcc\/poly-int\.h|gcc\/diagnostic-color\.cc|gcc\/ada\/|gcc\/m2\/|libgfortran\/|libstdc\+\+-v3\/)/)
+          }
+          !skip
+        ' "${SOURCES_DIR}/${GCC16_MINT_PATCH}" > "${BUILD_DIR}/gcc16-mint-core.patch"
+
+        (cd "${src}" && patch -p1 -f --no-backup-if-mismatch < "${BUILD_DIR}/gcc16-mint-core.patch") \
+            || die "Otto's patch does not apply to GCC ${GCC16_VER}"
+
+        # The only part of the dropped gcc/Makefile.in hunks that is needed: the patch
+        # restores dbxout.cc (stabs), which must be in OBJS and GTFILES or cc1 fails to link.
+        sed -i 's|^\tdata-streamer-out.o \\$|&\n\tdbxout.o \\|' "${src}/gcc/Makefile.in"
+        sed -i 's|\$(srcdir)/ipa-sra.cc \\$|$(srcdir)/ipa-sra.cc $(srcdir)/dbxout.cc \\|' "${src}/gcc/Makefile.in"
+        [ "$(grep -c dbxout "${src}/gcc/Makefile.in")" = 2 ] || die "dbxout Makefile.in fixup failed"
+    fi
+
+    mkdir -p "${bld}"
+    cd "${bld}"
+    # binutils come from INSTALL_DIR (tooldir ${TARGET}/bin links to ../../bin).
+    [ -f Makefile ] || \
+    "${src}/configure" \
+        --target="${TARGET}" \
+        --prefix="${INSTALL_DIR}" \
+        --with-sysroot="${THO_SYSROOT}" \
+        --with-pkgversion="MiNT ELF GCC16" \
+        --with-gcc-major-version-only \
+        --with-gnu-as --with-gnu-ld \
+        --disable-nls --disable-werror \
+        --disable-threads --disable-libgomp --disable-libssp --disable-libcc1 \
+        --disable-lto --disable-plugin --disable-decimal-float --disable-sjlj-exceptions \
+        --without-newlib \
+        --enable-languages=c
+
+    make -j$(nproc) all-gcc
+    make -j$(nproc) all-target-libgcc
+    make install-strip-gcc install-target-libgcc
+
+    "${INSTALL_DIR}/bin/${TARGET}-gcc" --version | head -1
+    log "GCC ${GCC16_VER} installed in ${INSTALL_DIR} (replaces the pre-built gcc/cpp drivers)"
 }
 
 build_gemlib() {
@@ -285,6 +358,9 @@ case "${STEP}" in
         install_toolchain
         build_hatari
         build_mintlib
+        # After MiNTLib (built by GCC 15): GCC 16's libgcc needs its headers in the sysroot.
+        # gemlib, libcmini and everything built in the image then use GCC 16.
+        [ "${GCC16}" = 1 ] && build_gcc16
         build_gemlib
         build_libcmini
         build_gdb
@@ -297,8 +373,9 @@ case "${STEP}" in
     gemlib)             check_deps; download_sources; build_gemlib ;;
     libcmini)           check_deps; download_sources; build_libcmini ;;
     gdb)                check_deps; download_sources; build_gdb ;;
+    gcc16)              check_deps; download_sources; build_gcc16 ;;
     clean-obj)          clean_obj ;;
     *)
-        die "Unknown step: ${STEP}. Use: all | download | install-toolchain | mintlib | gemlib | libcmini | gdb | clean-obj"
+        die "Unknown step: ${STEP}. Use: all | download | install-toolchain | mintlib | gcc16 | gemlib | libcmini | gdb | clean-obj"
         ;;
 esac

@@ -1,22 +1,29 @@
 FROM debian:bookworm-slim AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Dependencies for MiNTLib, libcmini and GDB builds.
-# libmpc-dev / libzstd-dev are NOT needed — binutils and GCC come as pre-built tho-otto packages.
+# Dependencies for MiNTLib, libcmini and GDB builds; libmpc-dev / libzstd-dev / patch for
+# GCC 16 built from source (binutils still come as the pre-built tho-otto package).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential bison flex texinfo \
-    libgmp-dev libmpfr-dev \
+    build-essential bison flex texinfo patch \
+    libgmp-dev libmpfr-dev libmpc-dev libzstd-dev \
     xz-utils curl ca-certificates \
     git cmake \
     libsdl2-dev libpng-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/build-tho-otto.sh /build/
+# Vendored archives (tho-otto binaries + pinned library sources) with SHA256SUMS:
+# dl() skips files that already exist, so the build does not depend on tho-otto.de.
+COPY scripts/sources/ /build/sources/
 
 ENV INSTALL_DIR=/opt/cross-mint \
     SOURCES_DIR=/build/sources \
     BUILD_DIR=/build/obj \
     JOBS=4
+
+# 1 = GCC 16.2 from source (Otto's mintelf patch) replaces the pre-built GCC 15.2.
+ARG GCC16=1
+ENV GCC16=${GCC16}
 
 RUN chmod +x /build/build-tho-otto.sh && /build/build-tho-otto.sh all
 RUN find /opt/cross-mint/bin      -type f | xargs strip --strip-unneeded 2>/dev/null || true && \
