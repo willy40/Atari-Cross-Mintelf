@@ -223,7 +223,22 @@ build_gcc16() {
     make install-strip-gcc install-target-libgcc
 
     "${INSTALL_DIR}/bin/${TARGET}-gcc" --version | head -1
-    log "GCC ${GCC16_VER} installed in ${INSTALL_DIR} (replaces the pre-built gcc/cpp drivers)"
+    echo 'int f(int x) { return x * 3; }' | "${INSTALL_DIR}/bin/${TARGET}-gcc" -m68000 -O2 -x c -c - -o /dev/null \
+        || die "GCC ${GCC16_VER} cannot compile"
+
+    # Drop the pre-built GCC 15 (~140 MB: cc1, cc1plus, lto1, plugins, libstdc++, C++ headers).
+    # GCC 16 lives in lib/ and libexec/; lib64/ holds only GCC 15. No C++ after this.
+    rm -rf "${INSTALL_DIR}/lib64" \
+           "${THO_SYSROOT}/usr/include/c++" \
+           "${INSTALL_DIR}/${TARGET}/lib/libstdc++.modules.json"
+    rm -f "${INSTALL_DIR}/bin/${TARGET}-"{c++,g++,g++-15,g++-15.2.0,gcc-15,gcc-15.2.0,cpp-15.2.0,gcc-ar,gcc-nm,gcc-ranlib} \
+          "${INSTALL_DIR}/${TARGET}/bin/"{c++,g++,gdc}
+    # Fail if anything left still points at GCC 15.
+    if find "${INSTALL_DIR}" -xtype l | grep .; then die "dangling links after removing GCC 15"; fi
+    echo 'int f(int x) { return x * 3; }' | "${INSTALL_DIR}/bin/${TARGET}-gcc" -m68000 -O2 -x c -c - -o /dev/null \
+        || die "GCC ${GCC16_VER} broken after removing GCC 15"
+
+    log "GCC ${GCC16_VER} installed in ${INSTALL_DIR}; pre-built GCC 15 removed"
 }
 
 build_gemlib() {
