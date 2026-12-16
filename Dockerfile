@@ -2,7 +2,7 @@ FROM debian:bookworm-slim AS builder
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Dependencies for MiNTLib, libcmini and GDB builds; libmpc-dev / libzstd-dev / patch for
-# GCC 16 built from source (binutils still come as the pre-built tho-otto package).
+# GCC 16 and binutils 2.45 (th-otto source) built from source.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential bison flex texinfo patch \
     libgmp-dev libmpfr-dev libmpc-dev libzstd-dev \
@@ -39,7 +39,7 @@ RUN find /opt/cross-mint/bin      -type f | xargs strip --strip-unneeded 2>/dev/
 FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Runtime libraries required by the tho-otto pre-built GCC/binutils.
+# Runtime libraries for the m68k toolchain (GCC, binutils, GDB).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     make git \
     openssh-client \

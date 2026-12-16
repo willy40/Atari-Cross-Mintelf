@@ -13,11 +13,11 @@ THO_PREFIX="/usr"
 
 THO_SYSROOT="${INSTALL_DIR}/${TARGET}/sys-root"
 
-#tho-otto.de package versions
-BINUTILS_PKG="binutils-2.45-mintelf-20250812-bin-linux64.tar.xz"
+#tho-otto.de package version (pre-built GCC 15.2; binutils are built from source below)
 GCC_PKG="gcc-15.2.0-mintelf-20250810-bin-linux64.tar.xz"
 
-# GDB source: th-otto fork, branch binutils-2_45-mint
+# binutils + GDB source: th-otto fork, branch binutils-2_45-mint (68b21257, 2025-08-24),
+# the same tree as patches/binutils/binutils-2.45-mint-20250812.patch in willy40/crossmint.
 GDB_BRANCH="binutils-2_45-mint"
 GDB_SRC_ARCHIVE="th-otto-binutils-${GDB_BRANCH}.tar.gz"
 GDB_SRC_DIR="binutils-${GDB_BRANCH}"
@@ -79,7 +79,6 @@ download_sources() {
     log "STEP 1/7: downloading sources"
     mkdir -p "${SOURCES_DIR}"
 
-    dl "${BINUTILS_PKG}"     "${THO_BASE}/${BINUTILS_PKG}"
     dl "${GCC_PKG}"          "${THO_BASE}/${GCC_PKG}"
     dl "${GDB_SRC_ARCHIVE}"  "${GH_BASE}/${GDB_BRANCH}.tar.gz"
     dl "${MINTLIB_ARCHIVE}"  "${FREEMINT_GH}/mintlib/archive/refs/heads/master.tar.gz"
@@ -111,9 +110,8 @@ build_hatari() {
 }
 
 install_toolchain() {
-    log "STEP 2/7: extracting pre-built binutils + GCC to ${THO_PREFIX}"
+    log "STEP 2/7: extracting pre-built GCC to ${THO_PREFIX}"
 
-    tar -xJf "${SOURCES_DIR}/${BINUTILS_PKG}" -C /
     tar -xJf "${SOURCES_DIR}/${GCC_PKG}"      -C /
 
     # Copy cross-tool binaries to INSTALL_DIR/bin/ (skip tools not needed in production)
@@ -130,7 +128,7 @@ install_toolchain() {
     cp -a "${THO_PREFIX}/lib64/gcc" "${INSTALL_DIR}/lib64/gcc"
     cp -a "${THO_PREFIX}/${TARGET}"  "${INSTALL_DIR}/${TARGET}"
 
-    log "binutils + GCC ready"
+    log "GCC ready"
     log "  binaries:  ${INSTALL_DIR}/bin/"
     log "  helpers:   ${INSTALL_DIR}/lib64/gcc/${TARGET}/15/"
     log "  tooldir:   ${INSTALL_DIR}/${TARGET}/bin/"
@@ -294,12 +292,9 @@ build_libcmini() {
     log "libcmini installed in ${dest}"
 }
 
-build_gdb() {
-    log "STEP 7/7: building GDB ${GDB_BRANCH} from source"
-
-    mkdir -p "${BUILD_DIR}"
-
+extract_binutils_src() {   # th-otto binutils-gdb tree, shared by binutils and GDB
     local src_parent="${BUILD_DIR}/gdb-src"
+    mkdir -p "${BUILD_DIR}"
     if [ ! -d "${src_parent}/${GDB_SRC_DIR}" ]; then
         mkdir -p "${src_parent}"
         tar -xzf "${SOURCES_DIR}/${GDB_SRC_ARCHIVE}" -C "${src_parent}"
@@ -308,6 +303,54 @@ build_gdb() {
         [ "$(basename "${extracted}")" = "${GDB_SRC_DIR}" ] || \
             mv "${extracted}" "${src_parent}/${GDB_SRC_DIR}"
     fi
+}
+
+build_binutils() {
+    log "STEP 2b/7: building binutils ${GDB_BRANCH} from source"
+
+    extract_binutils_src
+    local src="${BUILD_DIR}/gdb-src/${GDB_SRC_DIR}"
+    local bld="${BUILD_DIR}/binutils-build"
+    mkdir -p "${bld}"
+    cd "${bld}"
+
+    # Same targets as Otto's binary package (ld emulations m68kmintelf, m68kelf, m68kmint
+    # and x86). __LIBC_CUSTOM_BINDINGS_H__ disables Otto's glibc symbol wrapper (as for GDB).
+    # No comma in pkgversion: bfd/Makefile.in substitutes it with sed "s,...,".
+    [ -f Makefile ] || \
+    "${src}/configure" \
+        --target="${TARGET}" \
+        --prefix="${INSTALL_DIR}" \
+        --with-sysroot="${THO_SYSROOT}" \
+        --enable-targets="x86_64-pc-linux-gnu,m68k-atari-mint" \
+        --with-pkgversion="GNU Binutils for MiNT ELF th-otto 68b2125" \
+        --disable-gdb --disable-gdbserver --disable-sim \
+        --disable-gprof --disable-gprofng \
+        --disable-nls --disable-werror \
+        CFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__" \
+        CXXFLAGS="-O2 -D__LIBC_CUSTOM_BINDINGS_H__"
+
+    make -j$(nproc) all-binutils all-gas all-ld
+    make install-strip-binutils install-strip-gas install-strip-ld
+
+    # The tooldir gets hard links or copies of as/ld/...; Docker's COPY --from turns them into
+    # full copies (+16 MB). Symlinks as in Otto's package: tooldir/bin/x -> ../../bin/TARGET-x.
+    local f n
+    for f in "${INSTALL_DIR}/${TARGET}/bin/"*; do
+        n=$(basename "$f")
+        if [ -f "${INSTALL_DIR}/bin/${TARGET}-${n}" ]; then ln -sfn "../../bin/${TARGET}-${n}" "$f"; fi
+    done
+    "${INSTALL_DIR}/${TARGET}/bin/as" --version | head -1
+
+    "${INSTALL_DIR}/bin/${TARGET}-ld" --version | head -1
+    log "binutils installed in ${INSTALL_DIR}/bin"
+}
+
+build_gdb() {
+    log "STEP 7/7: building GDB ${GDB_BRANCH} from source"
+
+    extract_binutils_src
+    local src_parent="${BUILD_DIR}/gdb-src"
 
     local bld="${BUILD_DIR}/gdb-build"
     mkdir -p "${bld}"
@@ -371,6 +414,7 @@ case "${STEP}" in
         check_deps
         download_sources
         install_toolchain
+        build_binutils
         build_hatari
         build_mintlib
         # After MiNTLib (built by GCC 15): GCC 16's libgcc needs its headers in the sysroot.
@@ -388,9 +432,10 @@ case "${STEP}" in
     gemlib)             check_deps; download_sources; build_gemlib ;;
     libcmini)           check_deps; download_sources; build_libcmini ;;
     gdb)                check_deps; download_sources; build_gdb ;;
+    binutils)           check_deps; download_sources; build_binutils ;;
     gcc16)              check_deps; download_sources; build_gcc16 ;;
     clean-obj)          clean_obj ;;
     *)
-        die "Unknown step: ${STEP}. Use: all | download | install-toolchain | mintlib | gcc16 | gemlib | libcmini | gdb | clean-obj"
+        die "Unknown step: ${STEP}. Use: all | download | install-toolchain | binutils | mintlib | gcc16 | gemlib | libcmini | gdb | clean-obj"
         ;;
 esac
