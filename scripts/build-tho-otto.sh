@@ -42,7 +42,8 @@ GCC16_MINT_PATCH="gcc-15.2.0-mint-20250810.patch"
 GCC16_MINT_PATCH_URL="https://raw.githubusercontent.com/willy40/crossmint/53ff5e25af1cd679bb60d46ab4e808d559ae5af2/patches/gcc/${GCC16_MINT_PATCH}"
 
 THO_BASE="https://tho-otto.de/download/mint"
-GH_BASE="https://github.com/th-otto/binutils/archive/refs/heads"
+# willy40/binutils: fork of th-otto/binutils; same archive bytes as the vendored file.
+GH_BASE="https://github.com/willy40/binutils/archive/refs/heads"
 FREEMINT_GH="https://github.com/freemint"
 HATARI_GH="https://github.com/dgis/hatari.git"
 
