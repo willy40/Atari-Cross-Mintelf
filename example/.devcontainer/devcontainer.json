@@ -25,8 +25,6 @@
                     "${workspaceFolder}",
                     "/opt/cross-mint/libcmini/include",
                     "/opt/cross-mint/m68k-atari-mintelf/sys-root/usr/include",
-                    "/opt/cross-mint/lib64/gcc/m68k-atari-mintelf/15/include",
-                    "/opt/cross-mint/lib64/gcc/m68k-atari-mintelf/15/include-fixed",
                     "/opt/gemlib-src"
                 ],
                 "C_Cpp.default.defines": [
