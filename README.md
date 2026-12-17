@@ -8,6 +8,8 @@ I decided in my spare time to write a script to build Vincent Riviere's m68k-Ata
 
 The original extension authors did a great job — it's been a pleasure returning to the good old days and coding for the Atari ST again in C and assembler.
 
+### Build
+`docker build --tag arekgabrys/m68k-atari-mintelf:gcc16 .`
 
 ### Usage
 To buid outside VScode just run:
